@@ -1,0 +1,80 @@
+name: BACKEND pipeline
+
+on:
+  push:
+    branches: [ "develop", "master" ]
+
+jobs:
+  versioning:
+    name: Semantic Versioning
+    runs-on: ubuntu-latest
+    outputs:
+      APP_VERSION: ${{ steps.set-version.outputs.APP_VERSION }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Git
+        run: git config --global user.name "github-actions" && git config --global user.email "actions@github.com"
+
+      - name: Get current version
+        id: get-version
+        run: |
+          if [ ! -f VERSION ]; then
+            echo "1.0.0" > VERSION
+          fi
+          VERSION=$(cat VERSION)
+          echo "Current version: $VERSION"
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
+      - name: Determine next version
+        id: set-version
+        run: |
+          CURRENT=${{ env.VERSION }}
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          
+          # Leer mensaje del último commit
+          LAST_COMMIT=$(git log -1 --pretty=%B)
+          
+          if [[ "$LAST_COMMIT" == *"#major"* ]]; then
+            MAJOR=$((MAJOR+1))
+            MINOR=0
+            PATCH=0
+          elif [[ "$LAST_COMMIT" == *"#minor"* ]]; then
+            MINOR=$((MINOR+1))
+            PATCH=0
+          elif [[ "${GITHUB_REF_NAME}" == "develop" ]]; then
+            PATCH=$((PATCH+1))
+          fi
+          
+          NEXT="$MAJOR.$MINOR.$PATCH"
+          echo "$NEXT" > VERSION
+          echo "Next version: $NEXT"
+          
+          mvn versions:set -DnewVersion=$NEXT -DgenerateBackupPoms=false
+          
+          git add VERSION pom.xml
+          git commit -m "ci: bump version to $NEXT [skip ci]" || echo "No changes to commit"
+          git push origin $GITHUB_REF_NAME || echo "Push failed"
+          
+          echo "APP_VERSION=$NEXT" >> $GITHUB_ENV
+          echo "APP_VERSION=$NEXT" >> $GITHUB_OUTPUT
+
+      - name: Create and push Git tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == "develop" ]]; then
+            TAG="v${{ env.APP_VERSION }}-dev"
+          else
+            TAG="v${{ env.APP_VERSION }}"
+          fi
+          echo "Creating tag $TAG"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG" || echo "Tag already exists"
+          echo "TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Save version for next job
+        id: save-version
+        run: echo "APP_VERSION=$NEXT" >> $GITHUB_OUTPUT
